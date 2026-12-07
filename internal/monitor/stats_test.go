@@ -952,6 +952,34 @@ func TestMonitor_ResponseTime_DailyAverages(t *testing.T) {
 	}
 }
 
+func TestGenChart_DailyHistoryWithGaps(t *testing.T) {
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	history := []*types.HttpResponse{
+		{Timestamp: today.AddDate(0, 0, -100), StatusType: types.DOWN},
+		{Timestamp: today.AddDate(0, 0, -90), StatusType: types.UP},
+		{Timestamp: today.AddDate(0, 0, -2), StatusType: types.UP},
+		{Timestamp: today.AddDate(0, 0, -2).Add(time.Hour), StatusType: types.DOWN},
+		{Timestamp: today, StatusType: types.UP},
+	}
+
+	chart, uptime, _ := genChart(history, time.Minute, true)
+	require.Equal(t, []string{"90d", "60d", "30d"}, chart.Intervals)
+	require.Equal(t, 75, uptime)
+	require.Len(t, chart.Points, 91)
+	for i, point := range chart.Points {
+		require.Equal(t, today.AddDate(0, 0, i-90), point.TS)
+		switch i {
+		case 0, 90:
+			require.Equal(t, types.UP, point.Status)
+		case 88:
+			require.Equal(t, types.DOWN, point.Status)
+		default:
+			require.Equal(t, types.Unknown, point.Status)
+		}
+	}
+}
+
 func TestGenChart_Uptime(t *testing.T) {
 	now := time.Now()
 	day := time.Date(now.Year(), now.Month(), now.Day()-1, 0, 0, 0, 0, now.Location())

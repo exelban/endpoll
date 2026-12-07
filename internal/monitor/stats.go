@@ -93,10 +93,8 @@ func (m *Monitor) stats(ctx context.Context) (*types.Stats, error) {
 		if len(stats) != 0 {
 			uptime /= len(stats)
 		}
-		now := time.Now()
-		start := now.Add(-time.Hour * 24 * 90)
-		for i := 0; i < 91; i++ {
-			ts := start.Add(time.Hour * 24 * time.Duration(i))
+		for i, point := range stats[0].Chart.Points {
+			ts := point.TS
 			status := generateGroupStatus(&g.Hosts, &i)
 
 			upCount := 0
@@ -124,7 +122,7 @@ func (m *Monitor) stats(ctx context.Context) (*types.Stats, error) {
 		}
 
 		g.Uptime = uptime
-		g.Chart.Intervals = genIntervals(g.Chart.Points)
+		g.Chart.Intervals = stats[0].Chart.Intervals
 		g.Status = generateGroupStatus(&g.Hosts, nil)
 		if len(g.Hosts) != 0 {
 			sort.Slice(g.Hosts, func(i, j int) bool {
@@ -296,48 +294,47 @@ func genChart(history []*types.HttpResponse, interval time.Duration, dayReport b
 	uptime := 0
 	var up, count float64
 	responseTime := time.Duration(0)
-	format := "2006-01-02 15:04:05"
+	now := time.Now()
 	historyPoints := 90
-
+	start := now.Add(-interval * time.Duration(historyPoints))
+	format := "2006-01-02 15:04:05"
+	var days map[time.Time][]*types.HttpResponse
 	if dayReport {
-		now := time.Now()
-		startOfDay := pkg.StartOfDay(now)
-		days := make([]*types.HttpResponse, 0)
-		today := make([]*types.HttpResponse, 0)
-		for _, r := range history {
-			if r.Timestamp.After(startOfDay) {
-				today = append(today, r)
-			} else {
-				days = append(days, r)
-			}
-		}
-		if len(days) > historyPoints {
-			history = days[len(days)-historyPoints:]
-		} else {
-			history = days
-		}
-		history = append(history, store.AggregateDay(startOfDay, today))
-
+		start = pkg.StartOfDay(now).AddDate(0, 0, -historyPoints)
+		historyPoints++
 		format = "2006-01-02"
-		interval = time.Hour * 24
-		historyPoints += 1
+		end := start.AddDate(0, 0, historyPoints)
+		days = make(map[time.Time][]*types.HttpResponse)
+		for _, r := range history {
+			if r.Timestamp.Before(start) || !r.Timestamp.Before(end) {
+				continue
+			}
+			day := pkg.StartOfDay(r.Timestamp.In(now.Location()))
+			days[day] = append(days[day], r)
+		}
 	}
 
-	start := time.Now().Add(-interval * time.Duration(90))
+	responseCount := 0
 	for i := 0; i < historyPoints; i++ {
 		ts := start.Add(interval * time.Duration(i))
-		points = append(points, &types.Point{
-			Timestamp: ts.Format(format),
-			Status:    types.Unknown,
-			TS:        ts,
-		})
-	}
+		var r *types.HttpResponse
+		if dayReport {
+			ts = start.AddDate(0, 0, i)
+			if len(days[ts]) > 0 || i == historyPoints-1 {
+				r = store.AggregateDay(ts, days[ts])
+			}
+		} else if index := len(history) - historyPoints + i; index >= 0 {
+			r = history[index]
+		}
 
-	space := 0
-	if len(history) < len(points) {
-		space = len(points) - len(history)
-	}
-	for i, r := range history {
+		if r == nil {
+			points = append(points, &types.Point{
+				Timestamp: ts.Format(format),
+				Status:    types.Unknown,
+				TS:        ts,
+			})
+			continue
+		}
 		pointFormat := "2006-01-02 15:04:05"
 		if r.IsAggregated {
 			pointFormat = "2006-01-02"
@@ -359,7 +356,8 @@ func genChart(history []*types.HttpResponse, interval time.Duration, dayReport b
 		}
 		p.Tooltip = &tooltip
 
-		points[space+i] = p
+		points = append(points, p)
+		responseCount++
 		responseTime += r.Time
 
 		if r.IsAggregated {
@@ -378,18 +376,22 @@ func genChart(history []*types.HttpResponse, interval time.Duration, dayReport b
 		uptime = int(up * 100 / count)
 	}
 
-	sort.Slice(points, func(i, j int) bool {
-		return points[i].TS.Before(points[j].TS)
-	})
+	intervals := []string{"90d", "60d", "30d"}
+	if !dayReport {
+		sort.Slice(points, func(i, j int) bool {
+			return points[i].TS.Before(points[j].TS)
+		})
+		intervals = genIntervals(points)
+	}
 
 	avg := time.Duration(0)
-	if len(history) > 0 {
-		avg = responseTime / time.Duration(len(history))
+	if responseCount > 0 {
+		avg = responseTime / time.Duration(responseCount)
 	}
 
 	return types.Chart{
 		Points:    points,
-		Intervals: genIntervals(points),
+		Intervals: intervals,
 	}, uptime, avg.Truncate(time.Millisecond).String()
 }
 func genIntervals(points []*types.Point) []string {
